@@ -19,7 +19,7 @@ from agent.diagnoser import Diagnoser
 logger = get_logger("cloud.serve", "cloud")
 
 
-def serve() -> int:
+def serve(targets=None) -> int:
     vllm = VLLMGateway(base_url=CONFIG.vllm_base_url, model=CONFIG.vllm_model)
     controller = Controller(vllm_gateway=vllm)
     cloudhub = CloudHub(controller)
@@ -28,6 +28,9 @@ def serve() -> int:
     http_server = cloud_api.start_api(controller, cloudhub, vllm)
     diagnoser = Diagnoser(controller, vllm)
     diagnoser.start()
+    from cloud.http_monitor import HttpMonitor
+    monitor = HttpMonitor(controller, targets or [])
+    monitor.start()
     logger.info("云端就绪：CloudHub=ws://0.0.0.0:%s  HTTP=http://0.0.0.0:%s  vLLM=%s",
                 CONFIG.cloud_ws_port, CONFIG.cloud_http_port,
                 CONFIG.vllm_base_url or "mock")
@@ -38,8 +41,10 @@ def serve() -> int:
         pass
     finally:
         diagnoser.stop()
+        monitor.stop()
         cloudhub.stop()
         http_server.shutdown()
+        http_server.server_close()
     return 0
 
 

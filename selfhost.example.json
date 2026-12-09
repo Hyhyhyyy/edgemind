@@ -1,0 +1,7 @@
+{
+  "base_url": "",
+  "model": "mock-7b",
+  "api_key_env": "VLLM_API_KEY",
+  "http_port": 8000,
+  "ws_port": 9000
+}

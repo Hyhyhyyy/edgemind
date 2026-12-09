@@ -60,8 +60,11 @@ class Diagnoser:
     # ---- 主循环 ----
     def _loop(self) -> None:
         while not self._stop.is_set():
-            self.diagnose_once()
-            time.sleep(CONFIG.diag_interval)
+            try:
+                self.diagnose_once()
+            except Exception:
+                logger.exception("Diagnosis cycle failed")
+            self._stop.wait(CONFIG.diag_interval)
 
     def diagnose_once(self) -> list[dict]:
         """执行一轮诊断，返回本轮处理摘要（供演示/测试断言）。"""
@@ -71,8 +74,8 @@ class Diagnoser:
         for inc in self.controller.open_incidents():
             if inc.incident_id in self._processed:
                 continue
-            self._processed.add(inc.incident_id)
             summary = self._handle_incident(inc)
+            self._processed.add(inc.incident_id)
             summaries.append(summary)
         return summaries
 
@@ -118,8 +121,14 @@ class Diagnoser:
         logger.info("RCA[%s] root_cause=%s | actions=%s",
                     inc.incident_id, decision["root_cause"], decision["actions"])
         executed = execute(self.controller, inc, decision["actions"], dry_run=self.dry_run)
+        if self.dry_run:
+            with self.controller._lock:
+                inc.context["diagnosis"] = decision
+                inc.context["resolution"] = "建议（未执行）: " + ",".join(decision["actions"])
+            executed = []
         resolution = f"根因: {decision['root_cause']}；动作: {','.join(executed) or '无'}"
-        self.controller.resolve_incident(inc, resolution)
+        if not self.dry_run:
+            self.controller.resolve_incident(inc, resolution)
         return {
             "incident_id": inc.incident_id,
             "node_id": inc.node_id,
@@ -127,6 +136,7 @@ class Diagnoser:
             "root_cause": decision["root_cause"],
             "severity": decision["severity"],
             "actions": executed,
+            "planned_actions": decision["actions"],
             "source": decision["source"],
         }
 
@@ -137,13 +147,19 @@ class Diagnoser:
         try:
             raw = self.vllm.chat(chat_msgs, temperature=0.1)
             parsed = self._extract_json(raw)
-            if parsed and "root_cause" in parsed:
+            if (isinstance(parsed, dict)
+                    and isinstance(parsed.get("root_cause"), str)
+                    and parsed["root_cause"].strip()
+                    and isinstance(parsed.get("actions"), list)
+                    and all(isinstance(a, str) and a in prompts.ACTION_VOCAB
+                            for a in parsed["actions"])
+                    and parsed.get("severity") in {"info", "warning", "critical"}):
                 actions = [a for a in parsed.get("actions", []) if a in prompts.ACTION_VOCAB]
                 return {
                     "root_cause": parsed.get("root_cause", inc.message),
                     "severity": parsed.get("severity", inc.severity),
                     "actions": actions or _FALLBACK.get(inc.kind, (inc.severity, ["alert_oncall"]))[1],
-                    "source": "llm",
+                    "source": "llm" if self.vllm.base_url else "mock",
                 }
         except Exception as e:
             logger.warning("RCA 调用/解析失败，回退规则: %s", e)

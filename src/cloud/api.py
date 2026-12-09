@@ -35,6 +35,13 @@ class _Handler(BaseHTTPRequestHandler):
     cloudhub: CloudHub
     vllm: VLLMGateway
 
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(30)
+        self.controller = self.server.controller
+        self.cloudhub = self.server.cloudhub
+        self.vllm = self.server.vllm
+
     def _send(self, code: int, body: str, content_type: str = "application/json") -> None:
         data = body.encode("utf-8")
         self.send_response(code)
@@ -56,16 +63,39 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(404, json.dumps({"error": "not found"}))
 
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", 0))
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            self._send(400, '{"error":"invalid content length"}')
+            return
+        if not 0 <= length <= 1048576:
+            self.close_connection = True
+            self._send(413, '{"error":"body too large"}')
+            return
         raw = self.rfile.read(length) if length else b"{}"
         try:
             payload = json.loads(raw or b"{}")
-        except json.JSONDecodeError:
-            payload = {}
+        except (ValueError, UnicodeDecodeError):
+            self._send(400, '{"error":"invalid JSON"}')
+            return
+        if not isinstance(payload, dict):
+            self._send(400, '{"error":"expected JSON object"}')
+            return
         if self.path == "/api/fault":
             self._send(200, json.dumps(self._inject_fault(payload), ensure_ascii=False))
         elif self.path == "/v1/chat/completions":
-            self._send(200, json.dumps(self._chat(payload), ensure_ascii=False))
+            try:
+                messages = payload.get("messages")
+                if not isinstance(messages, list) or not messages or any(
+                    not isinstance(m, dict) or m.get("role") not in {"system", "user", "assistant"}
+                    or not isinstance(m.get("content"), str) for m in messages
+                ):
+                    raise ValueError("invalid messages")
+                self._send(200, json.dumps(self._chat(payload), ensure_ascii=False))
+            except ValueError:
+                self._send(400, '{"error":"invalid messages"}')
+            except RuntimeError:
+                self._send(502, '{"error":"model endpoint unavailable"}')
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
@@ -174,17 +204,18 @@ DASHBOARD_HTML = """<!doctype html>
 <div class="card"><b>故障与自愈动作</b><div id="inc"></div></div>
 <script>
 async function load(){
- const s=await (await fetch('/api/status')).json();
+ const safe = value => typeof value === 'string' ? value.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])) : Array.isArray(value) ? value.map(safe) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k,v])=>[k,safe(v)])) : value;
+ const s=safe(await (await fetch('/api/status')).json());
  document.getElementById('status').innerHTML=
    `节点 ${s.nodes_ready}/${s.nodes_total} Ready ｜ 未结故障 ${s.open_incidents} ｜ vLLM(${s.vllm_mode}:${s.vllm_model})`;
- const ns=await (await fetch('/api/nodes')).json();
+ const ns=safe(await (await fetch('/api/nodes')).json());
  let h='<table><tr><th>节点</th><th>区域</th><th>GPU</th><th>相位</th><th>心跳 age</th><th>GPU显存</th><th>P95</th></tr>';
  for(const n of ns){const ph=n.phase;const cls=ph==='Running'?'run':ph==='NotReady'?'nr':ph==='Offline'?'off':'pen';
   const gm=n.metrics.gpu_mem_percent;h+=`<tr><td>${n.node_id}</td><td>${n.region}</td><td>${n.gpu}</td>`+
   `<td><span class="pill ${cls}">${ph}</span></td><td>${n.heartbeat_age_s}s</td>`+
   `<td>${gm==null?'-':gm+'%'}</td><td>${n.metrics.inf_p95_ms}ms</td></tr>`;}
  h+='</table>';document.getElementById('nodes').innerHTML=h;
- const inc=await (await fetch('/api/incidents')).json();
+ const inc=safe(await (await fetch('/api/incidents')).json());
  let ih='<table><tr><th>事件</th><th>节点</th><th>级别</th><th>状态</th><th>已执行动作</th></tr>';
  for(const i of inc.incidents){const sev=i.severity==='critical'?'crit':i.severity==='warning'?'warn':'ok';
   ih+=`<tr><td>${i.kind}</td><td>${i.node_id}</td><td class="${sev}">${i.severity}</td>`+
