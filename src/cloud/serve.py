@@ -19,9 +19,9 @@ from agent.diagnoser import Diagnoser
 logger = get_logger("cloud.serve", "cloud")
 
 
-def serve(targets=None) -> int:
+def serve(targets=None, state_path=None) -> int:
     vllm = VLLMGateway(base_url=CONFIG.vllm_base_url, model=CONFIG.vllm_model)
-    controller = Controller(vllm_gateway=vllm)
+    controller = Controller(vllm_gateway=vllm, state_path=state_path)
     cloudhub = CloudHub(controller)
     controller.cloudhub = cloudhub
     cloudhub.start()

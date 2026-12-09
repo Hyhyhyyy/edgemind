@@ -44,7 +44,7 @@ class Diagnoser:
         self.controller = controller
         self.vllm = vllm
         self.dry_run = CONFIG.dry_run
-        self._processed: set[str] = set()
+        self._processed: set[str] = {i.incident_id for i in controller.incidents if i.context.get('diagnosis')}
         self._active_anomalies: set[tuple] = set()  # (node_id, kind) 正在持续的异常，去重避免反复建单
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -121,14 +121,17 @@ class Diagnoser:
         logger.info("RCA[%s] root_cause=%s | actions=%s",
                     inc.incident_id, decision["root_cause"], decision["actions"])
         executed = execute(self.controller, inc, decision["actions"], dry_run=self.dry_run)
+        with self.controller._lock:
+            inc.context['diagnosis'] = decision
         if self.dry_run:
             with self.controller._lock:
                 inc.context["diagnosis"] = decision
                 inc.context["resolution"] = "建议（未执行）: " + ",".join(decision["actions"])
             executed = []
         resolution = f"根因: {decision['root_cause']}；动作: {','.join(executed) or '无'}"
-        if not self.dry_run:
+        if not self.dry_run and inc.kind != 'http_unhealthy':
             self.controller.resolve_incident(inc, resolution)
+        self.controller.save_state()
         return {
             "incident_id": inc.incident_id,
             "node_id": inc.node_id,

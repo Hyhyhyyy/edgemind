@@ -54,13 +54,27 @@ class ActionRecord:
 
 
 class Controller:
-    def __init__(self, cloudhub=None, vllm_gateway=None):
+    def __init__(self, cloudhub=None, vllm_gateway=None, state_path=None):
         self.cloudhub = cloudhub
         self.vllm = vllm_gateway
         self._lock = threading.RLock()
         self.nodes: dict[str, EdgeNode] = {}
         self.incidents: list[Incident] = []
         self.actions: list[ActionRecord] = []
+        self._store = None
+        if state_path:
+            from cloud.state_store import StateStore
+            self._store = StateStore(state_path)
+            saved = self._store.load()
+            self.incidents = [Incident(**item) for item in saved['incidents']]
+            self.actions = [ActionRecord(**item) for item in saved['actions']]
+
+    def save_state(self):
+        if self._store:
+            from dataclasses import asdict
+            with self._lock:
+                self._store.save({'incidents': [i.to_dict() for i in self.incidents],
+                                  'actions': [asdict(a) for a in self.actions]})
 
     # ---- 云边消息接入（由 CloudHub 调用）----
     def handle(self, env: Envelope) -> None:
