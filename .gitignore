@@ -16,3 +16,4 @@ demo_output/
 *.tmp
 selfhost.json
 .env
+data/

@@ -15,7 +15,7 @@ class HttpMonitor:
         self.timeout = timeout
         self.stop_event = threading.Event()
         self.thread = None
-        self.active = {}
+        self.active = {i.node_id: i for i in controller.open_incidents() if i.kind == 'http_unhealthy'}
 
     def check_once(self):
         for target in self.targets:
@@ -49,6 +49,7 @@ class HttpMonitor:
                                         context={'probe_status': status})
                     self.controller.incidents.append(incident)
                     self.active[name] = incident
+            self.controller.save_state()
 
     def start(self):
         def loop():

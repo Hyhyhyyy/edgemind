@@ -83,7 +83,7 @@ def main():
         print("Configuration valid. Mode: " + ("real API" if config.get("base_url") else "demo"))
         return 0
     from cloud.serve import serve
-    return serve(targets=config.get("targets", []))
+    return serve(targets=config.get("targets", []), state_path=ROOT / 'data' / 'state.sqlite3')
 
 
 if __name__ == "__main__":
