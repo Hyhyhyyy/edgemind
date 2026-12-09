@@ -12,6 +12,7 @@ vLLM 以 OpenAI 兼容接口对外提供服务：POST {base_url}/v1/chat/complet
 from __future__ import annotations
 
 import json
+import os
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Optional
@@ -51,17 +52,18 @@ class VLLMGateway:
             "max_tokens": max_tokens,
         }
         req = urllib.request.Request(
-            f"{self.base_url}/v1/chat/completions",
+            f"{self.base_url if self.base_url.endswith('/v1') else self.base_url + '/v1'}/chat/completions",
             data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **(
+                {"Authorization": "Bearer " + os.environ["VLLM_API_KEY"]}
+                if os.getenv("VLLM_API_KEY") else {})},
         )
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 data = json.loads(resp.read().decode())
             return data["choices"][0]["message"]["content"]
         except Exception as e:  # vLLM 不可达 -> 降级（也是真实故障场景之一）
-            logger.warning("vLLM 调用失败，降级 mock: %s", e)
-            return self._mock(messages)
+            raise RuntimeError("Configured model endpoint failed") from e
 
     def _mock(self, messages: list[ChatMessage]) -> str:
         """离线确定性回复。
